@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Downloaded data sets (fetched automatically on first use)
+data/
+
+# Generated figures
+figures/*
+!figures/.gitkeep
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
