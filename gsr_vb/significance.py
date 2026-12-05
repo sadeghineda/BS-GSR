@@ -1,4 +1,4 @@
-"""Statistical significance tables of Appendix B (Tables 9 and 10).
+"""Statistical significance tables of Appendix B (Tables 22 and 23).
 
 Collects the per-trial results of all experiments (every method processed the
 same 20 Monte-Carlo trials) and writes LaTeX tables with the median NMSE,

@@ -14,7 +14,7 @@ q(W) q(alpha_n). One VB iteration runs, in this order: (iv) signal, (v) noise,
 (vi) edge weights.
 
 Ablations: stationary=True ties both rows of A (stationary mixture of the
-states, see Appendix A.8); R=1 gives a single state.
+states, see Appendix A.9); R=1 gives a single state.
 """
 import time
 
@@ -59,9 +59,50 @@ def _edge_prior(prior, grid, lam_w, k_w):
     raise ValueError(prior)
 
 
+def joint_w_mcmc(data, T, iu, ju, N, lam_w, k_w, eps, w0, n_samples, rng, step0=0.3, burn=None):
+    """Mean of the joint graph factor q(W) ~ det(L(W) + eps I)^(T/2) prod_ij p(w_ij)
+    exp(-w_ij data_ij / 2) (Weibull prior, w >= 0), i.e., without factorizing q(W)
+    over the edges, by random-walk Metropolis on log w with all edges updated
+    jointly and the step size adapted during burn-in. Returns (mean, last sample,
+    step size, acceptance rate)."""
+    burn = n_samples // 4 if burn is None else burn
+
+    def logp(lw):
+        w = np.exp(lw)
+        W = np.zeros((N, N))
+        W[iu, ju] = w
+        W = W + W.T
+        sign, ld = np.linalg.slogdet(np.diag(W.sum(axis=1)) - W + eps * np.eye(N))
+        if sign <= 0:
+            return -np.inf
+        # Weibull log-density in log-coordinates: k_w ln w - (w / lam_w)^k_w (Jacobian included)
+        return 0.5 * T * ld + np.sum(k_w * lw - (w / lam_w) ** k_w) - 0.5 * np.dot(data, w)
+
+    lw = np.log(np.maximum(w0, 1e-6))
+    cur = logp(lw)
+    step = step0 / np.sqrt(lw.size)
+    total = np.zeros_like(lw)
+    acc_b = acc = 0
+    for it in range(burn + n_samples):
+        prop = lw + step * rng.randn(lw.size)
+        new = logp(prop)
+        if np.log(rng.rand()) < new - cur:
+            lw, cur = prop, new
+            if it < burn:
+                acc_b += 1
+            else:
+                acc += 1
+        if it < burn and (it + 1) % 200 == 0:  # adapt towards an acceptance rate of about 0.25
+            step *= np.exp(acc_b / 200 - 0.25)
+            acc_b = 0
+        if it >= burn:
+            total += np.exp(lw)
+    return total / n_samples, np.exp(lw), step, acc / n_samples
+
+
 def bsgsr_hmm(Y, sai, num_iter=30, R=2, stationary=False, W_known=None, candidate=None,
               lam_w=0.1, k_w=0.5, eta=1.0, eps=1e-3, grid_size=400, w_max=4.0, prior="weibull",
-              profile=None):
+              profile=None, plug_in=False, logdet_mc=0, mc_seed=0, history=None, joint_mcmc=0):
     """Y: (M, T) observations; sai: (M, N) sampling matrix.
 
     W_known: true adjacency (ground-truth-topology baseline) or None to learn it.
@@ -75,6 +116,28 @@ def bsgsr_hmm(Y, sai, num_iter=30, R=2, stationary=False, W_known=None, candidat
     eta: Dirichlet concentration of the priors on pi and on each row of A.
     profile: optional dict; if given, the time spent in each step is accumulated in it
     (keys signal, noise, precisions, states, edges).
+    plug_in: ablation of Section 4.1 (ii) and Table 8; if True, the edge-weight update uses
+    the plug-in differences (mu_ti - mu_tj)^2 instead of E[(x_ti - x_tj)^2],
+    i.e., it drops the posterior variance of the signal, as a joint MAP method
+    does. Sigma_t is still used in all other updates.
+    logdet_mc: Appendix A.8 (Table 20). With q(W) = prod_ij q(w_ij), the exact
+    mean-field update of w_ij contains <ln(1 + r_ij(W_-ij) w_ij)> over the other
+    weights. By default (0), r_ij is evaluated at the posterior means of the
+    other weights (plug-in). With logdet_mc = S > 0, the expectation is
+    estimated by Monte Carlo: S graphs are drawn from the current edge
+    posteriors q(w_lm) (inverse-CDF sampling on the grid), and for every
+    sample, r_ij without the edge (i, j) follows from one inverse by
+    Sherman-Morrison. The same uniform numbers are used in every iteration
+    (common random numbers), so that the iteration is a deterministic map. The
+    first iteration has no edge posteriors yet and uses the plug-in. mc_seed:
+    seed of these draws.
+    joint_mcmc: Appendix A.8 (Table 21). With joint_mcmc = S > 0, q(W) is not
+    factorized over the edges: the posterior mean of the joint graph factor
+    (Weibull prior) is computed by Metropolis sampling with S samples per
+    iteration, warm-started from the previous iteration (for small graphs).
+    history: optional list; per iteration, a dict with the relative change of
+    <W> and, for logdet_mc > 0, the coefficient of variation of r_ij over the
+    samples (median over the edges) is appended.
 
     Returns (W, X_hat, info); info holds the posterior mean and standard
     deviation of A, the state marginals gamma, and E[lambda_k], with states
@@ -120,6 +183,8 @@ def bsgsr_hmm(Y, sai, num_iter=30, R=2, stationary=False, W_known=None, candidat
     eta_A = eta + xi.sum(axis=0)
     eta_pi = eta + gamma[0]
 
+    q_edges = None  # normalized edge posteriors on the grid, (P, G)
+    mcmc_state = {"w": None, "step": 0.3, "rng": np.random.RandomState(mc_seed)}
     clock = [time.perf_counter()]
 
     def tick(step):
@@ -176,16 +241,57 @@ def bsgsr_hmm(Y, sai, num_iter=30, R=2, stationary=False, W_known=None, candidat
             lam_bar = gamma @ E_lam
             d = mu[iu] - mu[ju]  # (P, T)
             var_d = Sig[:, iu, iu] + Sig[:, ju, ju] - 2 * Sig[:, iu, ju]  # (T, P)
-            data = (lam_bar[None, :] * d ** 2).sum(axis=1) + var_d.T @ lam_bar
+            data = (lam_bar[None, :] * d ** 2).sum(axis=1)
+            if not plug_in:
+                data = data + var_d.T @ lam_bar
+            if joint_mcmc:
+                w0 = W[iu, ju] if mcmc_state["w"] is None else mcmc_state["w"]
+                mean, last, step, _ = joint_w_mcmc(data, T, iu, ju, N, lam_w, k_w, eps, w0, joint_mcmc,
+                                                   mcmc_state["rng"], step0=mcmc_state["step"] * np.sqrt(iu.size))
+                mcmc_state.update(w=last, step=step)
+                W_new = np.zeros((N, N))
+                W_new[iu, ju] = mean
+                W_new = W_new + W_new.T
+                if history is not None:
+                    history.append({"rel_change_W": float(np.linalg.norm(W_new - W) / max(np.linalg.norm(W), 1e-300))})
+                W = W_new
+                tick("edges")
+                continue
             Binv = np.linalg.inv(B)
             r_with = Binv[iu, iu] + Binv[ju, ju] - 2 * Binv[iu, ju]
             r = r_with / np.maximum(1 - W[iu, ju] * r_with, 1e-12)
+            rec = {}
+            if logdet_mc and q_edges is not None:
+                # Monte Carlo estimate of <ln(1 + r_ij(W_-ij) w)> over the other weights
+                cdf = np.cumsum(q_edges, axis=1)
+                rng_mc = np.random.RandomState(mc_seed)  # common random numbers in every iteration
+                logdet_term = np.zeros((iu.size, grid.size))
+                r_samples = np.empty((logdet_mc, iu.size))
+                for k in range(logdet_mc):
+                    u = rng_mc.rand(iu.size, 1)
+                    w_s = grid[np.minimum((cdf < u).sum(axis=1), grid.size - 1)]
+                    W_s = np.zeros((N, N))
+                    W_s[iu, ju] = w_s
+                    W_s = W_s + W_s.T
+                    Binv_s = np.linalg.inv(np.diag(W_s.sum(axis=1)) - W_s + eps * np.eye(N))
+                    rw_s = Binv_s[iu, iu] + Binv_s[ju, ju] - 2 * Binv_s[iu, ju]
+                    r_s = rw_s / np.maximum(1 - w_s * rw_s, 1e-12)  # edge (i, j) removed
+                    r_samples[k] = r_s
+                    with np.errstate(invalid="ignore", divide="ignore"):
+                        logdet_term += np.log1p(np.outer(r_s, grid))
+                logdet_term /= logdet_mc
+                rec["r_cv_median"] = float(np.median(r_samples.std(axis=0) / r_samples.mean(axis=0)))
+                rec["r_plugin_over_mean_median"] = float(np.median(r / r_samples.mean(axis=0)))
+            else:
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    logdet_term = np.log1p(np.outer(r, grid))
             with np.errstate(invalid="ignore", divide="ignore"):
-                logq = (0.5 * T * np.log1p(np.outer(r, grid)) + log_prior_w[None, :]
+                logq = (0.5 * T * logdet_term + log_prior_w[None, :]
                         - 0.5 * np.outer(data, grid))
             logq = np.where(np.isfinite(logq), logq, -np.inf)  # 1 + r w <= 0 (negative weights only)
             logq -= logq.max(axis=1, keepdims=True)
             q = np.exp(logq) * dgrid[None, :]
+            q_edges = q / q.sum(axis=1, keepdims=True)
             W_new = np.zeros((N, N))
             W_new[iu, ju] = (q @ grid) / q.sum(axis=1)
             W_new = W_new + W_new.T
@@ -203,6 +309,9 @@ def bsgsr_hmm(Y, sai, num_iter=30, R=2, stationary=False, W_known=None, candidat
                     except np.linalg.LinAlgError:
                         step /= 2
                 W_new = W_try if step > 1e-3 else W
+            if history is not None:
+                rec["rel_change_W"] = float(np.linalg.norm(W_new - W) / max(np.linalg.norm(W), 1e-300))
+                history.append(rec)
             W = W_new
         tick("edges")
 

@@ -1,4 +1,4 @@
-"""Comparison with STSRGL (Javaheri et al., IEEE TSP 2024), Section 6.4.6 (Table 6,
+"""Comparison with STSRGL (Javaheri et al., IEEE TSP 2024), Section 6.4.7 (Table 10,
 Fig. 10). STSRGL is run with the from-equations implementation in
 gsr_vb/stsrgl.py; in every trial all methods process exactly the same data.
 
