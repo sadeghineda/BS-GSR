@@ -1,4 +1,4 @@
-"""Temporal-model experiments (Section 6.4.4: Table 4, Fig. 7, and Table 5).
+"""Temporal-model experiments (Section 6.4.4: Table 6, Fig. 7, and Table 7).
 
 Regime-switching synthetic data: the graph and band-limited signals of the
 Fig. 3 setup (N=81, Omega=15, SNR ~6 dB, M random vertices), with the signal

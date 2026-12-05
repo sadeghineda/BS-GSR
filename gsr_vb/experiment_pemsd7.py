@@ -1,4 +1,4 @@
-"""Real traffic data: PeMSD7(M) (Section 6.4.7, Fig. 11).
+"""Real traffic data: PeMSD7(M) (Section 6.4.9, Fig. 11).
 
 Speeds of N=228 loop detectors of the California freeway network (Caltrans
 PeMS, district 7), 5-minute averages on 44 weekdays of May-June 2012, as

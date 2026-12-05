@@ -1,10 +1,10 @@
-"""Computational complexity and memory of BS-GSR (Section 6.4.8: Tables 7 and 8),
+"""Computational complexity and memory of BS-GSR (Section 6.4.14: Tables 17 and 18),
 for Algorithm 1 of the paper (gsr_vb/bsgsr_hmm.py).
 
 Measures, on the synthetic setup of the paper (Kronecker graphs, bandlimited
 signals Omega=15, SNR ~6 dB, M = round(0.6 N) sampled nodes):
 
-  1. Running time of every method of Table 7 on the same data (N=81, T=20,
+  1. Running time of every method of Table 17 on the same data (N=81, T=20,
      M=49), single-threaded BLAS, mean over trials.
   2. Per-iteration time of BS-GSR split into its steps (signal, noise,
      state precisions, hidden states, edge weights) for growing N (T=20) and

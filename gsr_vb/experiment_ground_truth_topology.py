@@ -1,5 +1,5 @@
 """Ground-truth-topology baseline on the synthetic setup of the paper
-(Section 6.4.2, Table 3).
+(Section 6.4.2, Table 5).
 
 For every Monte-Carlo trial a fresh graph (Bernoulli sampling of the
 Kronecker seed matrix P0^{(x)4}, N=81), K=20 bandlimited signals (Omega=15)
